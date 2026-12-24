@@ -1,0 +1,104 @@
+use agent_memory_conflict_resolver::*;
+
+const NOW: i64 = 1_798_000_000;
+const DAY: i64 = 86_400;
+
+fn r(id: &str, val: &str, src: &str, trust: f64, age: i64) -> MemoryRecord {
+    MemoryRecord::new(id, "user", "city", val, src, trust, NOW - age * DAY)
+}
+
+#[test]
+fn consistent_duplicates_are_not_conflicts() {
+    let recs = vec![r("a", "Lahore", "user", 0.9, 10), r("b", "lahore.", "tool", 0.5, 1)];
+    assert!(detect_conflicts(&recs).is_empty());
+}
+
+#[test]
+fn detects_distinct_values() {
+    let recs = vec![r("a", "Lahore", "user", 0.9, 10), r("b", "Karachi", "user", 0.9, 1)];
+    let c = detect_conflicts(&recs);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].values, vec!["karachi", "lahore"]);
+}
+
+#[test]
+fn newest_wins_picks_recent() {
+    let recs = vec![r("a", "Lahore", "user", 0.9, 90), r("b", "Karachi", "user", 0.9, 2)];
+    let res = resolve_all(&recs, Policy::NewestWins, NOW);
+    assert!(matches!(&res[0].decision, Decision::Resolved { value, .. } if value == "Karachi"));
+}
+
+#[test]
+fn trusted_source_beats_fresh_low_trust() {
+    let recs = vec![r("a", "Wrong", "web-scrape", 0.2, 0), r("b", "Right", "user", 0.95, 30)];
+    let res = resolve_all(&recs, Policy::TrustedSourceWins, NOW);
+    assert!(matches!(&res[0].decision, Decision::Resolved { value, .. } if value == "Right"));
+}
+
+#[test]
+fn weighted_escalates_close_call() {
+    let recs = vec![r("a", "Lahore", "user", 0.9, 10), r("b", "Karachi", "user", 0.9, 10)];
+    let res = resolve_all(&recs, Policy::Weighted { margin_milli: 50 }, NOW);
+    assert!(matches!(res[0].decision, Decision::AskUser { .. }));
+}
+
+#[test]
+fn weighted_resolves_clear_winner() {
+    let recs = vec![r("a", "Lahore", "agent-summary", 0.4, 1), r("b", "Karachi", "user", 0.95, 5)];
+    let res = resolve_all(&recs, Policy::Weighted { margin_milli: 50 }, NOW);
+    assert!(matches!(&res[0].decision, Decision::Resolved { value, .. } if value == "Karachi"));
+}
+
+#[test]
+fn recency_decay_half_life() {
+    assert!((recency_weight(NOW, NOW) - 1.0).abs() < 1e-9);
+    assert!((recency_weight(NOW - 30 * DAY, NOW) - 0.5).abs() < 1e-9);
+    assert!((recency_weight(NOW - 60 * DAY, NOW) - 0.25).abs() < 1e-9);
+}
+
+#[test]
+fn trust_is_clamped() {
+    assert_eq!(MemoryRecord::new("x", "s", "p", "v", "src", 2.0, NOW).trust, 1.0);
+    assert_eq!(MemoryRecord::new("x", "s", "p", "v", "src", -1.0, NOW).trust, 0.0);
+}
+
+#[test]
+fn parse_records_round_trip_and_errors() {
+    let text = "# comment\nm1|user|city|Lahore|user|0.95|1798000000|note\n\nm2|user|city|Karachi|user|0.9|1798100000\n";
+    let recs = parse_records(text).unwrap();
+    assert_eq!(recs.len(), 2);
+    assert_eq!(recs[0].provenance, "note");
+    assert!(parse_records("too|few|fields").is_err());
+    assert!(parse_records("m1|u|c|v|s|notanumber|123").is_err());
+}
+
+#[test]
+fn json_audit_log_shape() {
+    let recs = vec![r("a", "Lahore", "user", 0.9, 90), r("b", "Karachi", "user", 0.9, 2)];
+    let json = resolutions_json(&resolve_all(&recs, Policy::Weighted { margin_milli: 50 }, NOW));
+    assert!(json.contains("\"type\":\"resolved\""));
+    assert!(json.contains("\"value\":\"Karachi\""));
+    assert!(json.contains("\"scores\""));
+}
+
+#[test]
+fn separate_subjects_do_not_conflict() {
+    let recs = vec![
+        MemoryRecord::new("a", "user", "city", "Lahore", "user", 0.9, NOW),
+        MemoryRecord::new("b", "company", "city", "Karachi", "user", 0.9, NOW),
+    ];
+    assert!(detect_conflicts(&recs).is_empty());
+}
+
+#[test]
+fn eval_weighted_policy_is_perfect_on_labeled_cases() {
+    let report = run_eval(Policy::Weighted { margin_milli: 50 }, NOW);
+    assert_eq!(report.correct, report.total, "failures: {:?}", report.failures);
+}
+
+#[test]
+fn eval_newest_wins_fails_trust_cases() {
+    // Honest baseline: recency alone cannot pass the labeled suite.
+    let report = run_eval(Policy::NewestWins, NOW);
+    assert!(report.correct < report.total);
+}

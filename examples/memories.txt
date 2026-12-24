@@ -1,0 +1,6 @@
+# id|subject|predicate|value|source|trust|recorded_at|provenance
+m1|user|city|Lahore|user|0.95|1790224000|onboarding
+m2|user|city|Karachi|user|0.95|1797827200|user said: I moved last week
+m3|company|refund_days|14|agent-summary|0.40|1797913600|weekly summary
+m4|company|refund_days|30|doc:handbook|0.90|1792816000|handbook v3
+m5|user|theme|dark|user|0.90|1797913600|settings

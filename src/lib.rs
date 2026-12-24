@@ -1,0 +1,350 @@
+//! Detect and resolve contradictory long-term memories in LLM agents.
+//!
+//! Agents accumulate facts from users, tools, documents and their own
+//! summaries. Over time those facts contradict each other: a user moves
+//! city, a preference changes, a tool returns a stale value. Acting on
+//! the wrong memory is a silent failure. This crate groups memories by
+//! `(subject, predicate)`, flags groups whose values disagree, and
+//! resolves each conflict under an explicit policy with a full audit
+//! trail, so every decision can be inspected and replayed.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// One stored fact with provenance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryRecord {
+    pub id: String,
+    pub subject: String,
+    pub predicate: String,
+    pub value: String,
+    /// Where the fact came from, e.g. "user", "tool:crm", "doc:handbook".
+    pub source: String,
+    /// Source trust in `[0.0, 1.0]`.
+    pub trust: f64,
+    /// Unix seconds when the fact was recorded.
+    pub recorded_at: i64,
+    /// Free-text provenance note (conversation id, document version...).
+    pub provenance: String,
+}
+
+impl MemoryRecord {
+    pub fn new(
+        id: &str,
+        subject: &str,
+        predicate: &str,
+        value: &str,
+        source: &str,
+        trust: f64,
+        recorded_at: i64,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            subject: subject.into(),
+            predicate: predicate.into(),
+            value: value.into(),
+            source: source.into(),
+            trust: trust.clamp(0.0, 1.0),
+            recorded_at,
+            provenance: String::new(),
+        }
+    }
+    pub fn with_provenance(mut self, note: &str) -> Self {
+        self.provenance = note.into();
+        self
+    }
+    fn key(&self) -> (String, String) {
+        (normalize(&self.subject), normalize(&self.predicate))
+    }
+}
+
+/// Lowercase, trim, collapse whitespace and strip trailing punctuation
+/// so "Lahore " and "lahore." compare equal.
+pub fn normalize(s: &str) -> String {
+    s.trim()
+        .trim_end_matches(['.', ',', ';'])
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A group of records about the same subject/predicate that disagree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conflict {
+    pub subject: String,
+    pub predicate: String,
+    pub records: Vec<MemoryRecord>,
+    /// Distinct normalized values, sorted.
+    pub values: Vec<String>,
+}
+
+/// Group records and return only the groups with >1 distinct value.
+/// Consistent duplicates are not conflicts.
+pub fn detect_conflicts(records: &[MemoryRecord]) -> Vec<Conflict> {
+    let mut groups: BTreeMap<(String, String), Vec<MemoryRecord>> = BTreeMap::new();
+    for r in records {
+        groups.entry(r.key()).or_default().push(r.clone());
+    }
+    let mut out = Vec::new();
+    for ((subject, predicate), mut recs) in groups {
+        let mut values: Vec<String> = recs.iter().map(|r| normalize(&r.value)).collect();
+        values.sort();
+        values.dedup();
+        if values.len() > 1 {
+            recs.sort_by_key(|r| r.recorded_at);
+            out.push(Conflict { subject, predicate, records: recs, values });
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// Most recently recorded value wins.
+    NewestWins,
+    /// Highest-trust source wins; ties broken by recency.
+    TrustedSourceWins,
+    /// Score = trust * recency-decay; if the top two are within
+    /// `margin`, escalate to the user instead of guessing.
+    Weighted { margin_milli: u32 },
+}
+
+impl fmt::Display for Policy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Policy::NewestWins => write!(f, "newest-wins"),
+            Policy::TrustedSourceWins => write!(f, "trusted-source-wins"),
+            Policy::Weighted { .. } => write!(f, "weighted"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decision {
+    Resolved { winner_id: String, value: String },
+    /// Too close to call; a human must decide.
+    AskUser { candidate_ids: Vec<String> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolution {
+    pub subject: String,
+    pub predicate: String,
+    pub policy: Policy,
+    pub decision: Decision,
+    /// Per-record score used by the policy, in conflict record order.
+    pub scores: Vec<(String, f64)>,
+    pub reason: String,
+}
+
+/// Recency decay with a 30-day half-life, relative to `now`.
+pub fn recency_weight(recorded_at: i64, now: i64) -> f64 {
+    let age_days = ((now - recorded_at).max(0) as f64) / 86_400.0;
+    0.5_f64.powf(age_days / 30.0)
+}
+
+pub fn score(record: &MemoryRecord, policy: Policy, now: i64) -> f64 {
+    match policy {
+        Policy::NewestWins => record.recorded_at as f64,
+        Policy::TrustedSourceWins => record.trust * 1e12 + record.recorded_at as f64,
+        // Trust dominates, recency breaks stale-vs-fresh: a 60-day-old
+        // official document must still beat yesterday's agent summary.
+        Policy::Weighted { .. } => {
+            0.7 * record.trust + 0.3 * recency_weight(record.recorded_at, now)
+        }
+    }
+}
+
+/// Resolve one conflict. `now` is injected so results are reproducible.
+pub fn resolve(conflict: &Conflict, policy: Policy, now: i64) -> Resolution {
+    let mut scored: Vec<(&MemoryRecord, f64)> =
+        conflict.records.iter().map(|r| (r, score(r, policy, now))).collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let scores: Vec<(String, f64)> =
+        conflict.records.iter().map(|r| (r.id.clone(), score(r, policy, now))).collect();
+
+    let (decision, reason) = match policy {
+        Policy::Weighted { margin_milli } if scored.len() > 1 => {
+            let margin = margin_milli as f64 / 1000.0;
+            // Only escalate when the top two actually disagree on value.
+            if normalize(&scored[0].0.value) != normalize(&scored[1].0.value)
+                && (scored[0].1 - scored[1].1).abs() <= margin
+            {
+                (
+                    Decision::AskUser {
+                        candidate_ids: vec![scored[0].0.id.clone(), scored[1].0.id.clone()],
+                    },
+                    format!(
+                        "top scores {:.3} vs {:.3} within margin {:.3}; escalating instead of guessing",
+                        scored[0].1, scored[1].1, margin
+                    ),
+                )
+            } else {
+                resolved(scored[0].0, policy)
+            }
+        }
+        _ => resolved(scored[0].0, policy),
+    };
+
+    Resolution {
+        subject: conflict.subject.clone(),
+        predicate: conflict.predicate.clone(),
+        policy,
+        decision,
+        scores,
+        reason,
+    }
+}
+
+fn resolved(winner: &MemoryRecord, policy: Policy) -> (Decision, String) {
+    (
+        Decision::Resolved { winner_id: winner.id.clone(), value: winner.value.clone() },
+        format!(
+            "{}: '{}' from {} (trust {:.2}, recorded {})",
+            policy, winner.value, winner.source, winner.trust, winner.recorded_at
+        ),
+    )
+}
+
+/// Resolve every conflict in a memory store.
+pub fn resolve_all(records: &[MemoryRecord], policy: Policy, now: i64) -> Vec<Resolution> {
+    detect_conflicts(records).iter().map(|c| resolve(c, policy, now)).collect()
+}
+
+/// Parse one record per line: `id|subject|predicate|value|source|trust|recorded_at|provenance`
+/// (provenance optional). Lines starting with `#` are comments.
+pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let p: Vec<&str> = line.split('|').collect();
+        if p.len() < 7 {
+            return Err(format!("line {}: expected at least 7 |-separated fields", n + 1));
+        }
+        let trust: f64 = p[5].trim().parse().map_err(|_| format!("line {}: bad trust", n + 1))?;
+        let at: i64 = p[6].trim().parse().map_err(|_| format!("line {}: bad recorded_at", n + 1))?;
+        let mut r = MemoryRecord::new(p[0].trim(), p[1].trim(), p[2].trim(), p[3].trim(), p[4].trim(), trust, at);
+        if p.len() > 7 {
+            r.provenance = p[7].trim().into();
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
+fn esc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Render resolutions as JSON (audit log format, no external crates).
+pub fn resolutions_json(resolutions: &[Resolution]) -> String {
+    let mut s = String::from("[\n");
+    for (i, r) in resolutions.iter().enumerate() {
+        let decision = match &r.decision {
+            Decision::Resolved { winner_id, value } => format!(
+                "{{\"type\":\"resolved\",\"winner_id\":\"{}\",\"value\":\"{}\"}}",
+                esc(winner_id),
+                esc(value)
+            ),
+            Decision::AskUser { candidate_ids } => format!(
+                "{{\"type\":\"ask_user\",\"candidate_ids\":[{}]}}",
+                candidate_ids.iter().map(|c| format!("\"{}\"", esc(c))).collect::<Vec<_>>().join(",")
+            ),
+        };
+        let scores = r
+            .scores
+            .iter()
+            .map(|(id, v)| format!("{{\"id\":\"{}\",\"score\":{:.6}}}", esc(id), v))
+            .collect::<Vec<_>>()
+            .join(",");
+        s.push_str(&format!(
+            "  {{\"subject\":\"{}\",\"predicate\":\"{}\",\"policy\":\"{}\",\"decision\":{},\"scores\":[{}],\"reason\":\"{}\"}}",
+            esc(&r.subject), esc(&r.predicate), r.policy, decision, scores, esc(&r.reason)
+        ));
+        if i + 1 < resolutions.len() {
+            s.push(',');
+        }
+        s.push('\n');
+    }
+    s.push(']');
+    s
+}
+
+/// Labeled evaluation: each case is a store plus the value that should
+/// win (or `None` when the correct behaviour is to ask the user).
+pub struct EvalCase {
+    pub name: &'static str,
+    pub records: Vec<MemoryRecord>,
+    pub expected: Option<&'static str>,
+}
+
+pub fn eval_cases(now: i64) -> Vec<EvalCase> {
+    let day: i64 = 86_400;
+    let r = |id, subj, pred, val, src, trust, age_days: i64| {
+        MemoryRecord::new(id, subj, pred, val, src, trust, now - age_days * day)
+    };
+    vec![
+        EvalCase { name: "user moved city, newer user fact wins",
+            records: vec![r("a","user","city","Lahore","user",0.95,90), r("b","user","city","Karachi","user",0.95,2)],
+            expected: Some("Karachi") },
+        EvalCase { name: "stale tool value vs fresh user correction",
+            records: vec![r("a","user","email","old@example.com","tool:crm",0.6,1), r("b","user","email","new@example.com","user",0.95,5)],
+            expected: Some("new@example.com") },
+        EvalCase { name: "official document beats agent summary",
+            records: vec![r("a","company","refund_days","14","agent-summary",0.4,1), r("b","company","refund_days","30","doc:handbook",0.9,60)],
+            expected: Some("30") },
+        EvalCase { name: "equal trust, opposite values, same age -> ask user",
+            records: vec![r("a","user","diet","vegetarian","user",0.9,10), r("b","user","diet","non-vegetarian","user",0.9,10)],
+            expected: None },
+        EvalCase { name: "preference changed recently",
+            records: vec![r("a","user","theme","light","user",0.9,120), r("b","user","theme","dark","user",0.9,1)],
+            expected: Some("dark") },
+        EvalCase { name: "low-trust scrape vs high-trust profile",
+            records: vec![r("a","user","job_title","Intern","web-scrape",0.2,1), r("b","user","job_title","AI Engineer","user",0.95,30)],
+            expected: Some("AI Engineer") },
+        EvalCase { name: "consistent duplicates are not a conflict",
+            records: vec![r("a","user","city","Lahore","user",0.9,10), r("b","user","city","lahore.","tool:crm",0.6,1)],
+            expected: Some("NO_CONFLICT") },
+        EvalCase { name: "two tools disagree, fresher trusted tool wins",
+            records: vec![r("a","order","status","shipped","tool:warehouse",0.8,3), r("b","order","status","delivered","tool:carrier",0.85,0)],
+            expected: Some("delivered") },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvalReport {
+    pub total: usize,
+    pub correct: usize,
+    pub failures: Vec<String>,
+}
+
+pub fn run_eval(policy: Policy, now: i64) -> EvalReport {
+    let cases = eval_cases(now);
+    let mut correct = 0;
+    let mut failures = Vec::new();
+    for case in &cases {
+        let conflicts = detect_conflicts(&case.records);
+        let ok = match case.expected {
+            Some("NO_CONFLICT") => conflicts.is_empty(),
+            Some(want) => {
+                conflicts.len() == 1
+                    && matches!(&resolve(&conflicts[0], policy, now).decision,
+                        Decision::Resolved { value, .. } if normalize(value) == normalize(want))
+            }
+            None => {
+                conflicts.len() == 1
+                    && matches!(resolve(&conflicts[0], policy, now).decision, Decision::AskUser { .. })
+            }
+        };
+        if ok {
+            correct += 1;
+        } else {
+            failures.push(case.name.to_string());
+        }
+    }
+    EvalReport { total: cases.len(), correct, failures }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "agent-memory-conflict-resolver"
+version = "0.1.0"
+edition = "2021"
+description = "Detect and resolve contradictory long-term memories in LLM agents with provenance, recency, and source-trust scoring"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3

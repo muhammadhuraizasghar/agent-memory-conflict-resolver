@@ -102,3 +102,33 @@ fn eval_newest_wins_fails_trust_cases() {
     let report = run_eval(Policy::NewestWins, NOW);
     assert!(report.correct < report.total);
 }
+
+#[test]
+fn non_finite_trust_never_wins() {
+    // NaN/inf trust is sanitized to 0.0 at construction and rejected
+    // by the parser, so a malformed record cannot poison scoring.
+    assert_eq!(MemoryRecord::new("x", "s", "p", "v", "src", f64::NAN, NOW).trust, 0.0);
+    assert_eq!(MemoryRecord::new("x", "s", "p", "v", "src", f64::INFINITY, NOW).trust, 0.0);
+    assert!(parse_records("m1|u|city|v|s|NaN|123").is_err());
+    assert!(parse_records("m1|u|city|v|s|inf|123").is_err());
+    let recs = vec![r("a", "Lahore", "user", f64::NAN, 0), r("b", "Karachi", "user", 0.9, 30)];
+    let res = resolve_all(&recs, Policy::Weighted { margin_milli: 50 }, NOW);
+    assert!(matches!(&res[0].decision, Decision::Resolved { value, .. } if value == "Karachi"));
+}
+
+#[test]
+fn json_escapes_control_characters() {
+    let recs = vec![
+        r("a", "line one\nline two\t\"quoted\"", "user", 0.95, 1),
+        r("b", "other", "user", 0.5, 1),
+    ];
+    let json = resolutions_json(&resolve_all(&recs, Policy::Weighted { margin_milli: 50 }, NOW));
+    assert!(json.contains("line one\\nline two\\t\\\"quoted\\\""));
+    assert!(!json.contains("line one\nline two"));
+}
+
+#[test]
+fn provenance_may_contain_pipes() {
+    let recs = parse_records("m1|user|city|Lahore|user|0.95|1798000000|chat 42 | turn 7").unwrap();
+    assert_eq!(recs[0].provenance, "chat 42 | turn 7");
+}

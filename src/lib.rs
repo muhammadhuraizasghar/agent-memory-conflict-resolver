@@ -44,7 +44,9 @@ impl MemoryRecord {
             predicate: predicate.into(),
             value: value.into(),
             source: source.into(),
-            trust: trust.clamp(0.0, 1.0),
+            // Fail closed: a non-finite trust (NaN/inf) must never win
+            // a conflict by poisoning score comparisons.
+            trust: if trust.is_finite() { trust.clamp(0.0, 1.0) } else { 0.0 },
             recorded_at,
             provenance: String::new(),
         }
@@ -226,10 +228,14 @@ pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
             return Err(format!("line {}: expected at least 7 |-separated fields", n + 1));
         }
         let trust: f64 = p[5].trim().parse().map_err(|_| format!("line {}: bad trust", n + 1))?;
+        if !trust.is_finite() {
+            return Err(format!("line {}: trust must be finite", n + 1));
+        }
         let at: i64 = p[6].trim().parse().map_err(|_| format!("line {}: bad recorded_at", n + 1))?;
         let mut r = MemoryRecord::new(p[0].trim(), p[1].trim(), p[2].trim(), p[3].trim(), p[4].trim(), trust, at);
         if p.len() > 7 {
-            r.provenance = p[7].trim().into();
+            // Provenance is free text and may itself contain '|'.
+            r.provenance = p[7..].join("|").trim().into();
         }
         out.push(r);
     }
@@ -237,7 +243,22 @@ pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    // Escape everything JSON requires, including control characters:
+    // a memory value containing a raw newline must not be able to
+    // break the audit log's one-object-per-line shape.
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Render resolutions as JSON (audit log format, no external crates).

@@ -265,6 +265,60 @@ pub fn resolve_all(records: &[MemoryRecord], policy: Policy, now: i64) -> Vec<Re
     detect_conflicts(records).iter().map(|c| resolve(c, policy, now)).collect()
 }
 
+/// The value an agent should currently believe for one
+/// `(subject, predicate)` group, across the whole store.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurrentFact {
+    pub subject: String,
+    pub predicate: String,
+    /// `None` when the group is contested and the policy escalated;
+    /// the caller must ask rather than act on a guessed value.
+    pub value: Option<String>,
+    /// Record the value came from; `None` exactly when `value` is.
+    pub record_id: Option<String>,
+    /// True when the group held more than one distinct value.
+    pub contested: bool,
+}
+
+/// Collapse a whole memory store to one current fact per
+/// `(subject, predicate)` group, sorted by group. Consistent groups
+/// report their newest record; contested groups go through
+/// [`resolve`], so an escalation surfaces as `value: None` instead
+/// of silently picking a side. This is the read path an agent loop
+/// wants before acting; `resolve_all` remains the audit path that
+/// only reports conflicts.
+pub fn current_facts(records: &[MemoryRecord], policy: Policy, now: i64) -> Vec<CurrentFact> {
+    let mut groups: BTreeMap<(String, String), Vec<MemoryRecord>> = BTreeMap::new();
+    for r in records {
+        groups.entry(r.key()).or_default().push(r.clone());
+    }
+    let mut out = Vec::new();
+    for ((subject, predicate), mut recs) in groups {
+        let mut values: Vec<String> = recs.iter().map(|r| normalize(&r.value)).collect();
+        values.sort();
+        values.dedup();
+        if values.len() <= 1 {
+            recs.sort_by(|a, b| a.recorded_at.cmp(&b.recorded_at).then_with(|| a.id.cmp(&b.id)));
+            let newest = recs.last().expect("group is non-empty");
+            out.push(CurrentFact {
+                subject,
+                predicate,
+                value: Some(newest.value.clone()),
+                record_id: Some(newest.id.clone()),
+                contested: false,
+            });
+        } else {
+            let conflict = Conflict { subject: subject.clone(), predicate: predicate.clone(), records: recs, values };
+            let (value, record_id) = match resolve(&conflict, policy, now).decision {
+                Decision::Resolved { winner_id, value } => (Some(value), Some(winner_id)),
+                Decision::AskUser { .. } => (None, None),
+            };
+            out.push(CurrentFact { subject, predicate, value, record_id, contested: true });
+        }
+    }
+    out
+}
+
 /// Parse one record per line: `id|subject|predicate|value|source|trust|recorded_at|provenance`
 /// (provenance optional). Lines starting with `#` are comments.
 pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {

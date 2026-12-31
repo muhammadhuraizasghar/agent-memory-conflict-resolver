@@ -257,3 +257,26 @@ fn parse_records_rejects_out_of_range_trust_and_punctuation_only_fields() {
         assert!(parse_records(bad).is_err(), "accepted: {bad:?}");
     }
 }
+
+#[test]
+fn current_facts_collapses_store_and_surfaces_escalations() {
+    let recs = vec![
+        r("a", "Lahore", "user", 0.9, 90),
+        r("b", "Karachi", "user", 0.95, 2),
+        MemoryRecord::new("c", "user", "theme", "dark", "user", 0.9, NOW - DAY),
+        MemoryRecord::new("d", "user", "diet", "vegetarian", "user", 0.9, NOW - 10 * DAY),
+        MemoryRecord::new("e", "user", "diet", "non-vegetarian", "user", 0.9, NOW - 10 * DAY),
+    ];
+    let facts = current_facts(&recs, Policy::Weighted { margin_milli: 50 }, NOW);
+    assert_eq!(facts.len(), 3);
+    let by_pred = |p: &str| facts.iter().find(|f| f.predicate == p).unwrap();
+    assert_eq!(by_pred("city").value.as_deref(), Some("Karachi"));
+    assert!(by_pred("city").contested);
+    assert_eq!(by_pred("theme").value.as_deref(), Some("dark"));
+    assert!(!by_pred("theme").contested);
+    // Escalated group: no value to act on, and it says so.
+    assert_eq!(by_pred("diet").value, None);
+    assert_eq!(by_pred("diet").record_id, None);
+    assert!(by_pred("diet").contested);
+    assert!(current_facts(&[], Policy::NewestWins, NOW).is_empty());
+}

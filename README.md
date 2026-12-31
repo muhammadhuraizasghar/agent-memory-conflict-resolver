@@ -37,7 +37,7 @@ Recency alone fails half the cases — yesterday's low-trust scrape should not b
 
 Benchmark (`cargo run --release --example bench`): 4,000 records, 500 conflicts resolved per run, **~968 ns/record** — cheap enough to run on every memory write or read.
 
-19 tests pass (`cargo test --release`). No external crates; standard library only.
+24 tests pass (`cargo test --release`). No external crates; standard library only.
 
 ## Policies
 
@@ -115,6 +115,8 @@ cargo run --release --example escalation_workflow
 - **Trust dominates recency (0.7/0.3).** Pure recency decay let a 1-day-old agent summary (trust 0.4) beat a 60-day-old handbook (trust 0.9) in evaluation; the weighted blend fixes that while still letting a fresh user correction win.
 - **Normalization before comparison.** `"Lahore "`, `"lahore."` and `"Lahore"` are the same value, not a conflict. Consistent duplicates from multiple sources are agreement, not noise.
 - **Deterministic ties.** Exact score ties break by recency, then record id, so replaying the same store in a different order cannot flip a decision. Under `Weighted`, an exact tie still escalates: every candidate within the margin is named in `AskUser`, not just the top two.
+- **Current facts read path.** `current_facts` collapses the whole store to one believed value per `(subject, predicate)` group; an escalated group reports `value: None` instead of a guess, so the agent asks instead of acting. `resolve_all` remains the audit path over conflicts only.
+- **Strict inputs.** The record file rejects out-of-range trust (a `9.5` typo for `0.95` is an error, not a clamp to 1.0) and punctuation-only fields that would normalize to an empty fact. The CLI likewise rejects unknown or extra arguments instead of ignoring them.
 - **Injected clock.** `now` is a parameter everywhere, so resolutions are reproducible and testable; the audit JSON records policy, per-record scores and the reason.
 - **Zero dependencies.** The core is small enough that serde/clap would be heavier than the logic. JSON output is hand-rendered with escaping.
 

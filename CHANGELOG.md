@@ -1,6 +1,21 @@
 # Changelog
 
 ## Unreleased
+- `resolve` on an empty `Conflict` escalates with no candidates
+  instead of panicking; `recency_weight` uses saturating subtraction
+  so extreme timestamps (e.g. `i64::MIN` from a corrupt import) read
+  as very old instead of overflowing
+- `TrustedSourceWins` now compares trust before recency as documented;
+  the flattened audit score let a 32-year timestamp gap override a
+  0.001 trust edge
+- `parse_records` rejects trust outside `[0, 1]` and
+  punctuation-only subject/predicate/value fields that normalize to
+  an empty fact
+- Added `current_facts`: one believed value per group for the agent
+  read path, with escalated groups reporting `value: None`
+- CLI argument shape is strict: unknown or extra arguments fail with
+  usage instead of being silently ignored (`resolve file --jsoon`
+  previously printed text output); README updated, 24 tests
 - `parse_records` now rejects empty `id`/`subject`/`predicate`/
   `value`/`source` fields and duplicate ids, with the offending line
   number; both previously parsed and could group under `("", "")`

@@ -152,3 +152,38 @@ fn parse_records_rejects_empty_fields_and_duplicate_ids() {
     assert!(err.contains("duplicate id"), "unexpected error: {err}");
     assert!(err.contains("line 2"), "error should name the line: {err}");
 }
+
+#[test]
+fn weighted_escalation_names_every_candidate_within_margin() {
+    // Three-way tie: the user must see all three options, not top two.
+    let recs = vec![
+        r("a", "Lahore", "user", 0.9, 10),
+        r("b", "Karachi", "user", 0.9, 10),
+        r("c", "Multan", "user", 0.9, 10),
+    ];
+    let res = resolve_all(&recs, Policy::Weighted { margin_milli: 50 }, NOW);
+    match &res[0].decision {
+        Decision::AskUser { candidate_ids } => {
+            assert_eq!(candidate_ids.len(), 3, "candidates: {candidate_ids:?}");
+            for id in ["a", "b", "c"] {
+                assert!(candidate_ids.iter().any(|x| x == id));
+            }
+        }
+        other => panic!("expected AskUser, got {other:?}"),
+    }
+    // A runner-up agreeing with the leader is not a candidate, but a
+    // close challenger behind it still forces escalation.
+    let recs = vec![
+        r("a", "Lahore", "user", 0.9, 10),
+        r("b", "lahore.", "tool:crm", 0.9, 10),
+        r("c", "Karachi", "user", 0.9, 10),
+    ];
+    let res = resolve_all(&recs, Policy::Weighted { margin_milli: 50 }, NOW);
+    match &res[0].decision {
+        Decision::AskUser { candidate_ids } => {
+            assert!(candidate_ids.iter().any(|x| x == "c"), "candidates: {candidate_ids:?}");
+            assert_eq!(candidate_ids.len(), 2, "agreeing runner-up excluded: {candidate_ids:?}");
+        }
+        other => panic!("expected AskUser, got {other:?}"),
+    }
+}

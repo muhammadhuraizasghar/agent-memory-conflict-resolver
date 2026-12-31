@@ -169,21 +169,33 @@ pub fn resolve(conflict: &Conflict, policy: Policy, now: i64) -> Resolution {
     let (decision, reason) = match policy {
         Policy::Weighted { margin_milli } if scored.len() > 1 => {
             let margin = margin_milli as f64 / 1000.0;
-            // Only escalate when the top two actually disagree on value.
-            if normalize(&scored[0].0.value) != normalize(&scored[1].0.value)
-                && (scored[0].1 - scored[1].1).abs() <= margin
-            {
+            // Escalate when any record that disagrees with the leader
+            // scores within the margin, and name every such candidate:
+            // in a three-way tie the user must see all three options,
+            // not just the top two. Records agreeing with the leader
+            // are not candidates; they do not change the choice.
+            let leader_value = normalize(&scored[0].0.value);
+            let challengers: Vec<&MemoryRecord> = scored[1..]
+                .iter()
+                .filter(|(r, v)| {
+                    normalize(&r.value) != leader_value && (scored[0].1 - v).abs() <= margin
+                })
+                .map(|(r, _)| *r)
+                .collect();
+            if challengers.is_empty() {
+                resolved(scored[0].0, policy)
+            } else {
+                let mut candidate_ids = vec![scored[0].0.id.clone()];
+                candidate_ids.extend(challengers.iter().map(|r| r.id.clone()));
                 (
-                    Decision::AskUser {
-                        candidate_ids: vec![scored[0].0.id.clone(), scored[1].0.id.clone()],
-                    },
+                    Decision::AskUser { candidate_ids },
                     format!(
-                        "top scores {:.3} vs {:.3} within margin {:.3}; escalating instead of guessing",
-                        scored[0].1, scored[1].1, margin
+                        "top score {:.3} within margin {:.3} of {} challenger(s); escalating instead of guessing",
+                        scored[0].1,
+                        margin,
+                        challengers.len()
                     ),
                 )
-            } else {
-                resolved(scored[0].0, policy)
             }
         }
         _ => resolved(scored[0].0, policy),

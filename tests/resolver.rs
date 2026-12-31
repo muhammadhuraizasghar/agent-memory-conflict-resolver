@@ -132,3 +132,23 @@ fn provenance_may_contain_pipes() {
     let recs = parse_records("m1|user|city|Lahore|user|0.95|1798000000|chat 42 | turn 7").unwrap();
     assert_eq!(recs[0].provenance, "chat 42 | turn 7");
 }
+
+#[test]
+fn parse_records_rejects_empty_fields_and_duplicate_ids() {
+    // Empty subject/value used to parse fine and group under ("", ""),
+    // surfacing as a spurious conflict with an unidentifiable winner.
+    for bad in [
+        "|user|city|Lahore|user|0.9|123",
+        "m1||city|Lahore|user|0.9|123",
+        "m1|user||Lahore|user|0.9|123",
+        "m1|user|city||user|0.9|123",
+        "m1|user|city|Lahore||0.9|123",
+        "m1|user|city|  |user|0.9|123",
+    ] {
+        assert!(parse_records(bad).is_err(), "accepted: {bad:?}");
+    }
+    let dup = "m1|user|city|Lahore|user|0.9|123\nm1|user|city|Karachi|user|0.9|124";
+    let err = parse_records(dup).unwrap_err();
+    assert!(err.contains("duplicate id"), "unexpected error: {err}");
+    assert!(err.contains("line 2"), "error should name the line: {err}");
+}

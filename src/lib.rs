@@ -8,7 +8,7 @@
 //! resolves each conflict under an explicit policy with a full audit
 //! trail, so every decision can be inspected and replayed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// One stored fact with provenance.
@@ -218,6 +218,7 @@ pub fn resolve_all(records: &[MemoryRecord], policy: Policy, now: i64) -> Vec<Re
 /// (provenance optional). Lines starting with `#` are comments.
 pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
     let mut out = Vec::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -226,6 +227,25 @@ pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
         let p: Vec<&str> = line.split('|').collect();
         if p.len() < 7 {
             return Err(format!("line {}: expected at least 7 |-separated fields", n + 1));
+        }
+        // An empty id/subject/predicate/value/source is malformed input,
+        // not a fact: it would group under ("", "") and could surface
+        // as a spurious conflict or an unidentifiable audit winner.
+        for (field, value) in [
+            ("id", p[0]),
+            ("subject", p[1]),
+            ("predicate", p[2]),
+            ("value", p[3]),
+            ("source", p[4]),
+        ] {
+            if value.trim().is_empty() {
+                return Err(format!("line {}: {field} must not be empty", n + 1));
+            }
+        }
+        // Duplicate ids make winner_id/candidate_ids in the audit log
+        // ambiguous, so reject them at parse time.
+        if !seen_ids.insert(p[0].trim().to_string()) {
+            return Err(format!("line {}: duplicate id {:?}", n + 1, p[0].trim()));
         }
         let trust: f64 = p[5].trim().parse().map_err(|_| format!("line {}: bad trust", n + 1))?;
         if !trust.is_finite() {

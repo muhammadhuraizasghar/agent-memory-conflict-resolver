@@ -43,12 +43,17 @@ fn print_resolutions(records: &[MemoryRecord], policy: Policy) {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    // Strict argument shape: extra or unknown arguments are an error,
+    // never silently ignored. `resolve file --jsoon` used to print
+    // text output while the caller believed it asked for JSON, and
+    // `demo extra` ran the demo as if nothing was wrong.
+    let usage = "usage: demo | eval | resolve <file> [--json]";
     match args.get(1).map(String::as_str) {
-        Some("demo") | None => {
+        Some("demo") if args.len() == 2 => {
             print_resolutions(&demo_records(), Policy::Weighted { margin_milli: 50 });
             ExitCode::SUCCESS
         }
-        Some("eval") => {
+        Some("eval") if args.len() == 2 => {
             for policy in [
                 Policy::NewestWins,
                 Policy::TrustedSourceWins,
@@ -70,10 +75,19 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("resolve") => {
-            let Some(path) = args.get(2) else {
-                eprintln!("usage: resolve <records.txt> [--json]");
-                return ExitCode::FAILURE;
+            let json = match args.len() {
+                3 => false,
+                4 if args[3] == "--json" => true,
+                _ => {
+                    eprintln!("{usage}");
+                    return ExitCode::FAILURE;
+                }
             };
+            let path = &args[2];
+            if path.starts_with("--") {
+                eprintln!("{usage}");
+                return ExitCode::FAILURE;
+            }
             let text = match std::fs::read_to_string(path) {
                 Ok(t) => t,
                 Err(e) => {
@@ -84,7 +98,7 @@ fn main() -> ExitCode {
             match parse_records(&text) {
                 Ok(records) => {
                     let policy = Policy::Weighted { margin_milli: 50 };
-                    if args.iter().any(|a| a == "--json") {
+                    if json {
                         println!("{}", resolutions_json(&resolve_all(&records, policy, NOW)));
                     } else {
                         print_resolutions(&records, policy);
@@ -97,8 +111,12 @@ fn main() -> ExitCode {
                 }
             }
         }
+        None => {
+            print_resolutions(&demo_records(), Policy::Weighted { margin_milli: 50 });
+            ExitCode::SUCCESS
+        }
         Some(other) => {
-            eprintln!("unknown command {other:?}; use demo | eval | resolve <file> [--json]");
+            eprintln!("unexpected arguments starting at {other:?}; {usage}");
             ExitCode::FAILURE
         }
     }

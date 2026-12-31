@@ -146,7 +146,9 @@ pub struct Resolution {
 
 /// Recency decay with a 30-day half-life, relative to `now`.
 pub fn recency_weight(recorded_at: i64, now: i64) -> f64 {
-    let age_days = ((now - recorded_at).max(0) as f64) / 86_400.0;
+    // Saturating: recorded_at = i64::MIN (corrupt import) must not
+    // overflow the subtraction; it simply reads as extremely old.
+    let age_days = (now.saturating_sub(recorded_at).max(0) as f64) / 86_400.0;
     0.5_f64.powf(age_days / 30.0)
 }
 
@@ -164,6 +166,19 @@ pub fn score(record: &MemoryRecord, policy: Policy, now: i64) -> f64 {
 
 /// Resolve one conflict. `now` is injected so results are reproducible.
 pub fn resolve(conflict: &Conflict, policy: Policy, now: i64) -> Resolution {
+    if conflict.records.is_empty() {
+        // Conflict is a public struct, so callers can hand us an empty
+        // one. Escalate with no candidates instead of panicking on
+        // scored[0]; there is no value here anyone may act on.
+        return Resolution {
+            subject: conflict.subject.clone(),
+            predicate: conflict.predicate.clone(),
+            policy,
+            decision: Decision::AskUser { candidate_ids: Vec::new() },
+            scores: Vec::new(),
+            reason: "conflict contains no records; nothing to resolve".to_string(),
+        };
+    }
     let mut scored: Vec<(&MemoryRecord, f64)> =
         conflict.records.iter().map(|r| (r, score(r, policy, now))).collect();
     // Score first, then recency, then id: exact score ties must pick

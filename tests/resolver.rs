@@ -208,3 +208,21 @@ fn exact_ties_resolve_deterministically_regardless_of_input_order() {
     let res = resolve_all(&forward, Policy::Weighted { margin_milli: 0 }, NOW);
     assert!(matches!(res[0].decision, Decision::AskUser { .. }));
 }
+
+#[test]
+fn empty_conflict_escalates_instead_of_panicking() {
+    let c = Conflict { subject: "user".into(), predicate: "city".into(), records: vec![], values: vec![] };
+    for policy in [Policy::NewestWins, Policy::TrustedSourceWins, Policy::Weighted { margin_milli: 50 }] {
+        let res = resolve(&c, policy, NOW);
+        assert!(matches!(&res.decision, Decision::AskUser { candidate_ids } if candidate_ids.is_empty()));
+    }
+}
+
+#[test]
+fn recency_weight_survives_extreme_timestamps() {
+    // i64::MIN used to overflow `now - recorded_at` (panic in debug,
+    // wrap to a negative age in release, i.e. weight 1.0 for the
+    // oldest possible record).
+    assert!(recency_weight(i64::MIN, NOW) < 1e-9);
+    assert_eq!(recency_weight(NOW + 10 * DAY, NOW), 1.0); // future-dated: no bonus past 1
+}

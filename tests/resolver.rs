@@ -187,3 +187,24 @@ fn weighted_escalation_names_every_candidate_within_margin() {
         other => panic!("expected AskUser, got {other:?}"),
     }
 }
+
+#[test]
+fn exact_ties_resolve_deterministically_regardless_of_input_order() {
+    // Same trust, same timestamp, opposite values: before the fix the
+    // winner flipped with input order under NewestWins.
+    let forward = vec![r("a", "Lahore", "user", 0.9, 10), r("b", "Karachi", "user", 0.9, 10)];
+    let reversed = vec![r("b", "Karachi", "user", 0.9, 10), r("a", "Lahore", "user", 0.9, 10)];
+    for policy in [Policy::NewestWins, Policy::TrustedSourceWins] {
+        let w1 = resolve_all(&forward, policy, NOW)[0].decision.clone();
+        let w2 = resolve_all(&reversed, policy, NOW)[0].decision.clone();
+        assert_eq!(w1, w2, "policy {policy} flipped with input order");
+    }
+    // Conflict record order is deterministic too.
+    let c1 = detect_conflicts(&forward);
+    let c2 = detect_conflicts(&reversed);
+    let ids = |c: &Vec<Conflict>| c[0].records.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&c1), ids(&c2));
+    // Weighted still escalates an exact tie instead of tie-breaking.
+    let res = resolve_all(&forward, Policy::Weighted { margin_milli: 0 }, NOW);
+    assert!(matches!(res[0].decision, Decision::AskUser { .. }));
+}

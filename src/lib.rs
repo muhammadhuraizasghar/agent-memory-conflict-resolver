@@ -94,7 +94,11 @@ pub fn detect_conflicts(records: &[MemoryRecord]) -> Vec<Conflict> {
         values.sort();
         values.dedup();
         if values.len() > 1 {
-            recs.sort_by_key(|r| r.recorded_at);
+            // Deterministic order even for equal timestamps, so the
+            // audit trail does not depend on input ordering.
+            recs.sort_by(|a, b| {
+                a.recorded_at.cmp(&b.recorded_at).then_with(|| a.id.cmp(&b.id))
+            });
             out.push(Conflict { subject, predicate, records: recs, values });
         }
     }
@@ -162,7 +166,15 @@ pub fn score(record: &MemoryRecord, policy: Policy, now: i64) -> f64 {
 pub fn resolve(conflict: &Conflict, policy: Policy, now: i64) -> Resolution {
     let mut scored: Vec<(&MemoryRecord, f64)> =
         conflict.records.iter().map(|r| (r, score(r, policy, now))).collect();
-    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    // Score first, then recency, then id: exact score ties must pick
+    // the same winner regardless of the order records were stored in,
+    // otherwise replaying the same store can flip a decision.
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.recorded_at.cmp(&a.0.recorded_at))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
     let scores: Vec<(String, f64)> =
         conflict.records.iter().map(|r| (r.id.clone(), score(r, policy, now))).collect();
 

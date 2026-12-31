@@ -37,7 +37,7 @@ Recency alone fails half the cases — yesterday's low-trust scrape should not b
 
 Benchmark (`cargo run --release --example bench`): 4,000 records, 500 conflicts resolved per run, **~968 ns/record** — cheap enough to run on every memory write or read.
 
-13 tests pass (`cargo test --release`). No external crates; standard library only.
+19 tests pass (`cargo test --release`). No external crates; standard library only.
 
 ## Policies
 
@@ -73,11 +73,48 @@ cargo run --release -- resolve examples/memories.txt --json
 
 Record file format, one per line: `id|subject|predicate|value|source|trust|recorded_at|provenance`
 
+The parser is strict about malformed input: empty `id`, `subject`,
+`predicate`, `value` or `source` fields, duplicate ids, and
+non-finite trust (`NaN`, `inf`) are rejected with the offending line
+number, because each of those would otherwise corrupt grouping or
+make the audit log's `winner_id` ambiguous. Provenance is free text
+and may itself contain `|`.
+
+Handling an escalation end to end (ask, record the confirmation as a
+fresh high-trust memory, re-resolve) is a runnable example:
+
+```bash
+cargo run --release --example escalation_workflow
+```
+
+## Troubleshooting
+
+- **`line N: duplicate id ...` / `... must not be empty`** — the
+  record file has a malformed line; the error names the line and
+  field. Ids must be unique across the whole file, not just within a
+  subject.
+- **Everything escalates to `AskUser`** — the margin is too wide for
+  your trust calibration, or sources genuinely tie. Check the
+  per-record `scores` in the audit JSON: if the gap you consider
+  decisive is smaller than `margin_milli / 1000`, lower the margin;
+  if scores tie exactly, the sources need differentiating trust
+  values rather than a smaller margin.
+- **A stale fact keeps winning** — its source trust is probably set
+  too high relative to the fresher source. Trust dominates recency
+  0.7/0.3 by design, so a 0.9-trust document beats a 0.4-trust
+  summary for months. Recalibrate per source instead of switching
+  to `NewestWins`, which fails half the labeled cases.
+- **Two spellings of the same value conflict** — normalization covers
+  case, surrounding whitespace and trailing `.` `,` `;` only.
+  Abbreviations ("NYC" vs "New York") need canonicalization before
+  records reach this crate; see Limitations.
+
 ## Design decisions
 
 - **Escalation is a first-class outcome.** `Decision::AskUser` exists because silently picking between two equally trusted contradictory facts is how agents gaslight their users. Close calls go back to a human.
 - **Trust dominates recency (0.7/0.3).** Pure recency decay let a 1-day-old agent summary (trust 0.4) beat a 60-day-old handbook (trust 0.9) in evaluation; the weighted blend fixes that while still letting a fresh user correction win.
 - **Normalization before comparison.** `"Lahore "`, `"lahore."` and `"Lahore"` are the same value, not a conflict. Consistent duplicates from multiple sources are agreement, not noise.
+- **Deterministic ties.** Exact score ties break by recency, then record id, so replaying the same store in a different order cannot flip a decision. Under `Weighted`, an exact tie still escalates: every candidate within the margin is named in `AskUser`, not just the top two.
 - **Injected clock.** `now` is a parameter everywhere, so resolutions are reproducible and testable; the audit JSON records policy, per-record scores and the reason.
 - **Zero dependencies.** The core is small enough that serde/clap would be heavier than the logic. JSON output is hand-rendered with escaping.
 

@@ -292,6 +292,11 @@ pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
             if value.trim().is_empty() {
                 return Err(format!("line {}: {field} must not be empty", n + 1));
             }
+            // Punctuation-only subject/predicate/value normalizes to "",
+            // which would group or compare as an empty fact.
+            if field != "id" && field != "source" && normalize(value).is_empty() {
+                return Err(format!("line {}: {field} has no content after normalization", n + 1));
+            }
         }
         // Duplicate ids make winner_id/candidate_ids in the audit log
         // ambiguous, so reject them at parse time.
@@ -301,6 +306,13 @@ pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
         let trust: f64 = p[5].trim().parse().map_err(|_| format!("line {}: bad trust", n + 1))?;
         if !trust.is_finite() {
             return Err(format!("line {}: trust must be finite", n + 1));
+        }
+        // Out-of-range trust in a file is a data error (9.5 for 0.95 is
+        // the classic typo), not something to silently clamp to 1.0
+        // and let win every conflict. MemoryRecord::new still clamps
+        // for programmatic callers; the file format is strict.
+        if !(0.0..=1.0).contains(&trust) {
+            return Err(format!("line {}: trust {trust} outside [0, 1]", n + 1));
         }
         let at: i64 = p[6].trim().parse().map_err(|_| format!("line {}: bad recorded_at", n + 1))?;
         let mut r = MemoryRecord::new(p[0].trim(), p[1].trim(), p[2].trim(), p[3].trim(), p[4].trim(), trust, at);

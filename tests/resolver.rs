@@ -243,3 +243,17 @@ fn trusted_source_wins_by_trust_before_recency() {
     let res = resolve_all(&recs, Policy::TrustedSourceWins, NOW);
     assert!(matches!(&res[0].decision, Decision::Resolved { winner_id, .. } if winner_id == "b"));
 }
+
+#[test]
+fn parse_records_rejects_out_of_range_trust_and_punctuation_only_fields() {
+    // 9.5 is a typo for 0.95; clamping it to 1.0 would let a data
+    // error win every conflict it enters.
+    for bad in ["m1|u|city|v|s|9.5|123", "m1|u|city|v|s|-0.1|123", "m1|u|city|v|s|1.0001|123"] {
+        assert!(parse_records(bad).is_err(), "accepted: {bad:?}");
+    }
+    assert!(parse_records("m1|u|city|v|s|1|123").is_ok());
+    assert!(parse_records("m1|u|city|v|s|0|123").is_ok());
+    for bad in ["m1|...|city|v|s|0.9|123", "m1|u|city|...|s|0.9|123", "m1|u|;|v|s|0.9|123"] {
+        assert!(parse_records(bad).is_err(), "accepted: {bad:?}");
+    }
+}

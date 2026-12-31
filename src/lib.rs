@@ -185,8 +185,20 @@ pub fn resolve(conflict: &Conflict, policy: Policy, now: i64) -> Resolution {
     // the same winner regardless of the order records were stored in,
     // otherwise replaying the same store can flip a decision.
     scored.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        // TrustedSourceWins compares trust first, then recency, as its
+        // name promises. The flattened audit score (trust * 1e12 +
+        // recorded_at) cannot express that: a 0.001 trust edge is
+        // worth 1e9 score points, less than a 32-year timestamp gap,
+        // so a fresher lower-trust record used to win.
+        let primary = match policy {
+            Policy::TrustedSourceWins => b
+                .0
+                .trust
+                .partial_cmp(&a.0.trust)
+                .unwrap_or(std::cmp::Ordering::Equal),
+            _ => b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal),
+        };
+        primary
             .then_with(|| b.0.recorded_at.cmp(&a.0.recorded_at))
             .then_with(|| a.0.id.cmp(&b.0.id))
     });

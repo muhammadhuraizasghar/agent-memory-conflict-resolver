@@ -226,3 +226,20 @@ fn recency_weight_survives_extreme_timestamps() {
     assert!(recency_weight(i64::MIN, NOW) < 1e-9);
     assert_eq!(recency_weight(NOW + 10 * DAY, NOW), 1.0); // future-dated: no bonus past 1
 }
+
+#[test]
+fn trusted_source_wins_by_trust_before_recency() {
+    // 0.901 vs 0.900 trust, but the trusted record is 40 years older.
+    // The flattened score let the timestamp gap override the trust
+    // edge; the policy must compare trust first.
+    let recs = vec![
+        r("a", "Lahore", "user", 0.901, 40 * 365),
+        r("b", "Karachi", "tool:crm", 0.900, 0),
+    ];
+    let res = resolve_all(&recs, Policy::TrustedSourceWins, NOW);
+    assert!(matches!(&res[0].decision, Decision::Resolved { winner_id, .. } if winner_id == "a"));
+    // Equal trust still falls back to recency.
+    let recs = vec![r("a", "Lahore", "user", 0.9, 90), r("b", "Karachi", "user", 0.9, 1)];
+    let res = resolve_all(&recs, Policy::TrustedSourceWins, NOW);
+    assert!(matches!(&res[0].decision, Decision::Resolved { winner_id, .. } if winner_id == "b"));
+}

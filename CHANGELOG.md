@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- Trust is re-sanitized at scoring time via `effective_trust()`:
+  record fields are public, so assigning `NaN` or `9.5` after
+  construction bypassed `MemoryRecord::new` and could win a
+  conflict or serialize as invalid JSON in the audit log
+- `parse_records` accepts a UTF-8 BOM instead of folding it into
+  the first record id or hiding a leading comment line
+- Added `serialize_records`: export back to the pipe format with
+  round-trip validation, rejecting unrepresentable fields by
+  record id; added runnable `examples/current_facts.rs` for the
+  agent read path. 27 tests
 - `resolve` on an empty `Conflict` escalates with no candidates
   instead of panicking; `recency_weight` uses saturating subtraction
   so extreme timestamps (e.g. `i64::MIN` from a corrupt import) read

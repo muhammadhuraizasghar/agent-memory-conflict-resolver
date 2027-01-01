@@ -37,7 +37,7 @@ Recency alone fails half the cases — yesterday's low-trust scrape should not b
 
 Benchmark (`cargo run --release --example bench`): 4,000 records, 500 conflicts resolved per run, **~968 ns/record** — cheap enough to run on every memory write or read.
 
-24 tests pass (`cargo test --release`). No external crates; standard library only.
+27 tests pass (`cargo test --release`). No external crates; standard library only.
 
 ## Policies
 
@@ -85,7 +85,17 @@ fresh high-trust memory, re-resolve) is a runnable example:
 
 ```bash
 cargo run --release --example escalation_workflow
+cargo run --release --example current_facts
 ```
+
+The second example shows the read path an agent loop uses before
+acting: one believed value per group, with an escalated group
+reported as ask-the-user instead of a guessed value. Stores can be
+exported back to the record format with `serialize_records`, which
+rejects fields the format cannot represent (a `|` in a fixed field,
+a newline in provenance) rather than writing a file that would
+parse back as different facts. Imports accept a UTF-8 BOM, as
+produced by Windows editors.
 
 ## Troubleshooting
 
@@ -116,6 +126,11 @@ cargo run --release --example escalation_workflow
 - **Normalization before comparison.** `"Lahore "`, `"lahore."` and `"Lahore"` are the same value, not a conflict. Consistent duplicates from multiple sources are agreement, not noise.
 - **Deterministic ties.** Exact score ties break by recency, then record id, so replaying the same store in a different order cannot flip a decision. Under `Weighted`, an exact tie still escalates: every candidate within the margin is named in `AskUser`, not just the top two.
 - **Current facts read path.** `current_facts` collapses the whole store to one believed value per `(subject, predicate)` group; an escalated group reports `value: None` instead of a guess, so the agent asks instead of acting. `resolve_all` remains the audit path over conflicts only.
+- **Trust is re-sanitized at scoring time.** Record fields are
+  public, so `record.trust = f64::NAN` after construction would
+  otherwise bypass `MemoryRecord::new` and poison comparisons;
+  `effective_trust()` clamps finite values to `[0, 1]` and maps
+  non-finite values to `0.0` wherever a score is computed.
 - **Strict inputs.** The record file rejects out-of-range trust (a `9.5` typo for `0.95` is an error, not a clamp to 1.0) and punctuation-only fields that would normalize to an empty fact. The CLI likewise rejects unknown or extra arguments instead of ignoring them.
 - **Injected clock.** `now` is a parameter everywhere, so resolutions are reproducible and testable; the audit JSON records policy, per-record scores and the reason.
 - **Zero dependencies.** The core is small enough that serde/clap would be heavier than the logic. JSON output is hand-rendered with escaping.

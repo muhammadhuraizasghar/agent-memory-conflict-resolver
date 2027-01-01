@@ -310,3 +310,20 @@ fn parse_records_accepts_utf8_bom() {
     let recs = parse_records("\u{feff}m1|user|city|Lahore|user|0.95|1798000000").unwrap();
     assert_eq!(recs[0].id, "m1");
 }
+
+#[test]
+fn serialize_records_round_trips_and_rejects_unrepresentable_fields() {
+    let recs = vec![
+        r("a", "Lahore", "user", 0.95, 10).with_provenance("chat 42 | turn 7"),
+        r("b", "Karachi", "tool:crm", 0.6, 1),
+    ];
+    let text = serialize_records(&recs).unwrap();
+    assert_eq!(parse_records(&text).unwrap(), recs);
+    // A pipe in a fixed field would parse back as a different fact.
+    let mut bad = r("c", "Lahore|Karachi", "user", 0.9, 1);
+    assert!(serialize_records(&[bad.clone()]).unwrap_err().contains("\"c\""));
+    bad.value = "Lahore".into();
+    bad.provenance = "line one\nline two".into();
+    assert!(serialize_records(&[bad]).is_err());
+    assert_eq!(serialize_records(&[]).unwrap(), "");
+}

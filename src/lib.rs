@@ -390,6 +390,42 @@ pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
     Ok(out)
 }
 
+/// Serialize records back to the pipe format [`parse_records`]
+/// reads, one record per line, so a store can be exported, diffed
+/// and re-imported. Fixed fields containing `|` or a newline cannot
+/// be represented and are rejected with the record id instead of
+/// silently producing a file that parses back as different facts;
+/// provenance may contain `|` (it is the last field) but not a
+/// newline. Trust is written via `effective_trust`, so the export
+/// always satisfies the parser's `[0, 1]` rule.
+pub fn serialize_records(records: &[MemoryRecord]) -> Result<String, String> {
+    let mut out = String::new();
+    for r in records {
+        for (field, value) in [
+            ("id", &r.id), ("subject", &r.subject), ("predicate", &r.predicate),
+            ("value", &r.value), ("source", &r.source),
+        ] {
+            if value.contains('|') || value.contains('\n') || value.contains('\r') {
+                return Err(format!("record {:?}: {field} contains '|' or a newline and cannot be serialized", r.id));
+            }
+        }
+        if r.provenance.contains('\n') || r.provenance.contains('\r') {
+            return Err(format!("record {:?}: provenance contains a newline and cannot be serialized", r.id));
+        }
+        out.push_str(&format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            r.id, r.subject, r.predicate, r.value, r.source,
+            r.effective_trust(), r.recorded_at
+        ));
+        if !r.provenance.is_empty() {
+            out.push('|');
+            out.push_str(&r.provenance);
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 fn esc(s: &str) -> String {
     // Escape everything JSON requires, including control characters:
     // a memory value containing a raw newline must not be able to

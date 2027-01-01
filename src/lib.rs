@@ -329,6 +329,10 @@ pub fn current_facts(records: &[MemoryRecord], policy: Policy, now: i64) -> Vec<
 /// Parse one record per line: `id|subject|predicate|value|source|trust|recorded_at|provenance`
 /// (provenance optional). Lines starting with `#` are comments.
 pub fn parse_records(text: &str) -> Result<Vec<MemoryRecord>, String> {
+    // Files saved by Windows editors often start with a UTF-8 BOM;
+    // left in place it becomes part of the first id (or stops a
+    // leading comment line being recognised as a comment).
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = Vec::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
     for (n, line) in text.lines().enumerate() {

@@ -301,3 +301,12 @@ fn trust_assigned_after_construction_is_resanitized_at_scoring() {
     bad.trust = 9.5;
     assert_eq!(bad.effective_trust(), 1.0);
 }
+
+#[test]
+fn parse_records_accepts_utf8_bom() {
+    let recs = parse_records("\u{feff}# export\nm1|user|city|Lahore|user|0.95|1798000000\n").unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].id, "m1");
+    let recs = parse_records("\u{feff}m1|user|city|Lahore|user|0.95|1798000000").unwrap();
+    assert_eq!(recs[0].id, "m1");
+}

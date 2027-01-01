@@ -55,6 +55,13 @@ impl MemoryRecord {
         self.provenance = note.into();
         self
     }
+    /// Trust as scoring must see it. Fields are public, so a caller
+    /// can assign `record.trust = f64::NAN` (or 9.5) after
+    /// construction and bypass the sanitization in `new`; scoring
+    /// therefore re-sanitizes instead of trusting the stored value.
+    pub fn effective_trust(&self) -> f64 {
+        if self.trust.is_finite() { self.trust.clamp(0.0, 1.0) } else { 0.0 }
+    }
     fn key(&self) -> (String, String) {
         (normalize(&self.subject), normalize(&self.predicate))
     }
@@ -155,11 +162,11 @@ pub fn recency_weight(recorded_at: i64, now: i64) -> f64 {
 pub fn score(record: &MemoryRecord, policy: Policy, now: i64) -> f64 {
     match policy {
         Policy::NewestWins => record.recorded_at as f64,
-        Policy::TrustedSourceWins => record.trust * 1e12 + record.recorded_at as f64,
+        Policy::TrustedSourceWins => record.effective_trust() * 1e12 + record.recorded_at as f64,
         // Trust dominates, recency breaks stale-vs-fresh: a 60-day-old
         // official document must still beat yesterday's agent summary.
         Policy::Weighted { .. } => {
-            0.7 * record.trust + 0.3 * recency_weight(record.recorded_at, now)
+            0.7 * record.effective_trust() + 0.3 * recency_weight(record.recorded_at, now)
         }
     }
 }
@@ -193,8 +200,8 @@ pub fn resolve(conflict: &Conflict, policy: Policy, now: i64) -> Resolution {
         let primary = match policy {
             Policy::TrustedSourceWins => b
                 .0
-                .trust
-                .partial_cmp(&a.0.trust)
+                .effective_trust()
+                .partial_cmp(&a.0.effective_trust())
                 .unwrap_or(std::cmp::Ordering::Equal),
             _ => b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal),
         };
@@ -255,7 +262,7 @@ fn resolved(winner: &MemoryRecord, policy: Policy) -> (Decision, String) {
         Decision::Resolved { winner_id: winner.id.clone(), value: winner.value.clone() },
         format!(
             "{}: '{}' from {} (trust {:.2}, recorded {})",
-            policy, winner.value, winner.source, winner.trust, winner.recorded_at
+            policy, winner.value, winner.source, winner.effective_trust(), winner.recorded_at
         ),
     )
 }

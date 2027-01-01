@@ -280,3 +280,24 @@ fn current_facts_collapses_store_and_surfaces_escalations() {
     assert!(by_pred("diet").contested);
     assert!(current_facts(&[], Policy::NewestWins, NOW).is_empty());
 }
+
+#[test]
+fn trust_assigned_after_construction_is_resanitized_at_scoring() {
+    // Fields are public: assigning NaN or an out-of-range trust after
+    // construction bypassed MemoryRecord::new, and the NaN record
+    // could win TrustedSourceWins on the recency tie-break while its
+    // audit score serialized as invalid JSON.
+    let mut bad = r("bad", "Karachi", "scrape", 0.2, 0);
+    bad.trust = f64::NAN;
+    let good = r("good", "Lahore", "user", 0.9, 30);
+    assert_eq!(bad.effective_trust(), 0.0);
+    for policy in [Policy::TrustedSourceWins, Policy::Weighted { margin_milli: 50 }] {
+        let conflicts = detect_conflicts(&[bad.clone(), good.clone()]);
+        let res = resolve(&conflicts[0], policy, NOW);
+        assert!(matches!(&res.decision, Decision::Resolved { winner_id, .. } if winner_id == "good"), "{policy}: {res:?}");
+        assert!(res.scores.iter().all(|(_, v)| v.is_finite()));
+        assert!(!resolutions_json(&[res]).contains("NaN"));
+    }
+    bad.trust = 9.5;
+    assert_eq!(bad.effective_trust(), 1.0);
+}
